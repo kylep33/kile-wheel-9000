@@ -64,11 +64,12 @@ the folder to another machine carries your whole setup with it.
 | `install.ps1 -SkipPrereqs` | assume the toolchain is there |
 | `install.ps1 -NoStart` | install without launching |
 
-- now runs on Windows 10/11, Ubuntu 26.04 (GNOME on Wayland) and macOS
+- now runs on Windows 10/11, Ubuntu 26.04 (GNOME or KDE Plasma 6 on Wayland) and macOS
 - install on Linux or macOS with `./install.sh`, remove with `./uninstall.sh` (`--purge` also deletes the config)
 - `install.sh` takes `--prereqs-only`, `--skip-prereqs` and `--no-start`, same as `install.ps1`
 - config lives in `~/.config/kile-wheel-9000/` on Linux and `~/Library/Application Support/kile-wheel-9000/` on macOS
 - Linux needs the bundled GNOME Shell extension (`gnome-extension/kile-wheel-9000@kile.dev`), which install.sh copies and enables; log out and back in once after the first install
+- on KDE Plasma nothing extra is installed: the wheel loads its own KWin script at every start, draws through layer shell, and uses Klipper for the clipboard; cursor snapping does nothing there, because KWin lets no script move the pointer
 - Linux reads keys and mice through evdev and replays them through uinput, so install.sh adds you to the `input` group and adds a udev rule for `/dev/uinput` (asks for sudo)
 - touchpads, tablets and touchscreens are not grabbed on Linux, so their buttons cannot be hotkeys
 - the Linux tray icon shows through Ubuntu's AppIndicator extension

@@ -13,8 +13,11 @@ kile-wheel-core = { path = "crates/core" }
 kile-wheel-platform = { path = "crates/platform" }
 
 anyhow = "1.0.104"
+async-channel = "2.5.0"
+async-io = "2.6.0"
 dirs = "7.0.0"
 evdev = "0.13.2"
+futures-lite = "2.6.1"
 # async-io rather than the default tokio, so the tray does not pull in a second runtime
 ksni = { version = "0.3.7", default-features = false, features = ["blocking", "async-io"] }
 libc = "0.2.190"
@@ -25,6 +28,9 @@ objc2-core-foundation = "0.3.2"
 objc2-core-graphics = "0.3.2"
 objc2-foundation = "0.3.2"
 objc2-quartz-core = "0.3.2"
+# the KDE overlay; the settings window already builds this version, through winit
+smithay-client-toolkit = { version = "0.20.0", default-features = false }
+wayland-client = "0.31.15"
 # matches the version ksni brings, so the tray and the shell calls share one zbus
 zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "bmp", "gif", "webp", "ico"] }

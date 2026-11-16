@@ -2,7 +2,7 @@
 //!
 //! GNOME on Wayland gives an ordinary app no window list, no focus control, no global
 //! pointer and no always-on-top surface. The extension does those inside the shell and
-//! exports them here.
+//! exports them here. On KDE the wheel serves the same interface itself, see `kwin`.
 
 use std::sync::OnceLock;
 
@@ -27,18 +27,30 @@ pub fn proxy() -> Result<&'static Proxy<'static>, String> {
     PROXY.get_or_init(connect).as_ref().map_err(Clone::clone)
 }
 
+/// KDE sets this in `XDG_CURRENT_DESKTOP`, alone or in a colon list.
+pub fn on_kde() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktops| desktops.split(':').any(|desktop| desktop == "KDE"))
+}
+
 fn connect() -> Result<Proxy<'static>, String> {
+    let destination = match on_kde() {
+        true => {
+            super::kwin::start(PATH, PROTOCOL_VERSION)?;
+            super::kwin::NAME
+        }
+        false => DESTINATION,
+    };
     let connection = Connection::session().map_err(|error| {
-        format!("could not reach the session bus: {error}; the wheel has to run inside a GNOME session")
+        format!("could not reach the session bus: {error}; the wheel has to run inside a GNOME or KDE Plasma session")
     })?;
 
     zbus::blocking::proxy::Builder::new(&connection)
-        .destination(DESTINATION)
+        .destination(destination)
         .and_then(|builder| builder.path(PATH))
         .and_then(|builder| builder.interface(INTERFACE))
         .map(|builder| builder.cache_properties(CacheProperties::No))
         .and_then(|builder| builder.build())
-        .map_err(|error| format!("could not set up the call to GNOME Shell: {error}"))
+        .map_err(|error| format!("could not set up the call to the desktop shell: {error}"))
 }
 
 /// One method call. The error names the extension, because an unreachable extension is
@@ -74,6 +86,9 @@ where
 }
 
 fn unreachable_extension(method: &str, error: &zbus::Error) -> String {
+    if on_kde() {
+        return format!("the KWin bridge did not answer {method} ({error})");
+    }
     format!(
         "GNOME Shell did not answer {method} ({error}); check the {EXTENSION_UUID} extension is installed and enabled with `gnome-extensions info {EXTENSION_UUID}`, then log out and back in"
     )

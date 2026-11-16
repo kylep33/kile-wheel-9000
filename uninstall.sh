@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Removes kile-wheel-9000 from Linux (GNOME) or macOS. Safe to re-run.
+# Removes kile-wheel-9000 from Linux (GNOME or KDE Plasma) or macOS. Safe to re-run.
 #
 # Leaves the config folder alone unless --purge is given, so a reinstall picks up where
 # you left off. The input group membership is left too, since other tools use it.

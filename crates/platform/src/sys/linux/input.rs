@@ -15,9 +15,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use evdev::{Device, EventSummary, EventType, InputEvent, KeyCode, RelativeAxisCode};
+use evdev::{AbsoluteAxisCode, Device, EventSummary, EventType, InputEvent, KeyCode, RelativeAxisCode};
 use kile_wheel_core::binding::{Modifiers, MouseButton};
-use tracing::{debug, info, warn};
+use tracing::{debug, error, info, warn};
 
 use super::{keymap, shell, uinput};
 use crate::input::{self, InstallError, SharedInput};
@@ -48,6 +48,9 @@ impl Capture {
         drop(uinput::device().map_err(InstallError::Refused)?);
 
         let devices = Devices::scan();
+        if devices.looped {
+            return Err(InstallError::Refused(LOOPED.to_owned()));
+        }
         if devices.is_empty() {
             return Err(InstallError::Refused(
                 "no keyboard or mouse under /dev/input could be opened; add yourself to the input group with `sudo usermod -aG input $USER`, then log out and back in"
@@ -94,15 +97,20 @@ fn follow_pointer(shared: Arc<SharedInput>) -> Result<(), InstallError> {
         .map_err(|_| InstallError::ThreadGone)
 }
 
+const LOOPED: &str = "another program (keyd, with * under [ids]) has grabbed the wheel's own virtual input device, so every key would go round in a circle and never reach the desktop; the wheel let go of the keyboard and mouse so they keep working. Exclude the wheel's device by adding the line -1234:5678 under [ids] in /etc/keyd/default.conf, then run `sudo systemctl restart keyd`";
+
 /// The grabbed devices, by path.
 struct Devices {
     open: HashMap<PathBuf, Device>,
+    /// Someone else holds our output, so nothing is grabbed until they let go.
+    looped: bool,
 }
 
 impl Devices {
     fn scan() -> Self {
         let mut devices = Self {
             open: HashMap::new(),
+            looped: false,
         };
         devices.add_new();
         devices
@@ -113,7 +121,24 @@ impl Devices {
     }
 
     fn add_new(&mut self) {
-        for (path, mut device) in evdev::enumerate() {
+        let mut found: Vec<(PathBuf, Device)> = evdev::enumerate().collect();
+        let looped = found
+            .iter_mut()
+            .any(|(_, device)| device.name() == Some(uinput::DEVICE_NAME) && taken(device));
+        if looped != self.looped {
+            match looped {
+                true => error!("{LOOPED}"),
+                false => info!("the wheel's virtual input device is free again, so input is grabbed again"),
+            }
+            self.looped = looped;
+        }
+        if looped {
+            // closing a device releases its grab
+            self.open.clear();
+            return;
+        }
+
+        for (path, mut device) in found {
             if self.open.contains_key(&path) || !wanted(&device) {
                 continue;
             }
@@ -131,14 +156,27 @@ impl Devices {
     }
 }
 
+/// Whether another program grabbed this device. Our own brief grab of our output could
+/// swallow an event replayed in that instant, which is the price of the only test there is.
+fn taken(device: &mut Device) -> bool {
+    match device.grab() {
+        Ok(()) => {
+            let _ = device.ungrab();
+            false
+        }
+        Err(error) => error.raw_os_error() == Some(libc::EBUSY),
+    }
+}
+
 /// Keyboards and plain mice only, and never our own virtual device.
 fn wanted(device: &Device) -> bool {
     if device.name() == Some(uinput::DEVICE_NAME) {
         return false;
     }
+    // only a position axis marks a touchpad; the MX Master 4 has a vendor ABS_MISC and is still a plain mouse
     let absolute = device
         .supported_absolute_axes()
-        .is_some_and(|axes| axes.iter().next().is_some());
+        .is_some_and(|axes| axes.contains(AbsoluteAxisCode::ABS_X) || axes.contains(AbsoluteAxisCode::ABS_Y));
     if absolute {
         return false;
     }
@@ -152,15 +190,36 @@ fn wanted(device: &Device) -> bool {
     keyboard || mouse
 }
 
+/// Rescanning opens every node under /dev/input, which takes about half a second and
+/// stalls the mouse meanwhile, so it only runs when a node appears, goes or changes access.
+fn watch_dev_input() -> Option<RawFd> {
+    // SAFETY: plain syscalls; the path is a NUL-terminated literal.
+    unsafe {
+        let fd = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
+        if fd < 0 {
+            warn!("could not watch /dev/input, so it is rescanned on a timer, which stutters the mouse");
+            return None;
+        }
+        let mask = libc::IN_CREATE | libc::IN_DELETE | libc::IN_ATTRIB;
+        if libc::inotify_add_watch(fd, c"/dev/input".as_ptr(), mask) < 0 {
+            libc::close(fd);
+            warn!("could not watch /dev/input, so it is rescanned on a timer, which stutters the mouse");
+            return None;
+        }
+        Some(fd)
+    }
+}
+
 fn run(mut devices: Devices, shared: &SharedInput) {
+    let watch = watch_dev_input();
     let mut rescanned = Instant::now();
     loop {
-        if rescanned.elapsed() >= RESCAN_INTERVAL {
+        let (ready, changed) = wait_for_input(&devices, watch);
+        if changed || (watch.is_none() && rescanned.elapsed() >= RESCAN_INTERVAL) {
             devices.add_new();
             rescanned = Instant::now();
         }
 
-        let ready = wait_for_input(&devices);
         for path in ready {
             let Some(device) = devices.open.get_mut(&path) else {
                 continue;
@@ -174,8 +233,8 @@ fn run(mut devices: Devices, shared: &SharedInput) {
     }
 }
 
-/// The devices with events waiting, or none once the rescan interval is up.
-fn wait_for_input(devices: &Devices) -> Vec<PathBuf> {
+/// The devices with events waiting, and whether /dev/input changed since the last call.
+fn wait_for_input(devices: &Devices, watch: Option<RawFd>) -> (Vec<PathBuf>, bool) {
     let mut entries: Vec<(PathBuf, RawFd)> = devices
         .open
         .iter()
@@ -189,6 +248,13 @@ fn wait_for_input(devices: &Devices) -> Vec<PathBuf> {
             revents: 0,
         })
         .collect();
+    if let Some(fd) = watch {
+        polled.push(libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        });
+    }
 
     let timeout_ms = RESCAN_INTERVAL.as_millis() as libc::c_int;
     // SAFETY: the slice is live for the call and its length is passed with it.
@@ -198,15 +264,28 @@ fn wait_for_input(devices: &Devices) -> Vec<PathBuf> {
             // with nothing grabbed poll has nothing to wait on, so pace the rescans
             std::thread::sleep(RESCAN_INTERVAL);
         }
-        return Vec::new();
+        return (Vec::new(), false);
     }
 
-    entries
+    // the watch was pushed last, so popping it leaves polled lined up with entries
+    let changed = match watch {
+        Some(fd) if polled.pop().is_some_and(|poll| poll.revents != 0) => {
+            // the events only say that something changed, so drain them; the rescan finds what
+            let mut buf = [0u8; 4096];
+            // SAFETY: the buffer is live for the call and its length is passed with it.
+            while unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
+            true
+        }
+        _ => false,
+    };
+
+    let ready = entries
         .drain(..)
         .zip(polled)
         .filter(|(_, poll)| poll.revents != 0)
         .map(|((path, _), _)| path)
-        .collect()
+        .collect();
+    (ready, changed)
 }
 
 /// Reads one batch, decides on each event, and replays what was not swallowed.

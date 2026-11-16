@@ -10,7 +10,7 @@ use super::desktop;
 use crate::icons::{IconImage, decode_picture};
 
 /// Themes to look in after the user's own, ending with the spec's mandatory fallback.
-const FALLBACK_THEMES: &[&str] = &["Yaru", "Adwaita", "hicolor"];
+const FALLBACK_THEMES: &[&str] = &["Yaru", "Adwaita", "breeze", "hicolor"];
 
 /// Theme subfolders an app, folder or file icon can be in.
 const CATEGORIES: &[&str] = &["apps", "places", "mimetypes", "devices", "legacy"];
@@ -121,6 +121,9 @@ fn pick(mut found: Vec<(u32, PathBuf)>, size_px: u32) -> Option<PathBuf> {
 fn themes() -> Vec<&'static str> {
     static CURRENT: OnceLock<Option<String>> = OnceLock::new();
     let current = CURRENT.get_or_init(|| {
+        if super::shell::on_kde() {
+            return kde_icon_theme();
+        }
         let output = std::process::Command::new("gsettings")
             .args(["get", "org.gnome.desktop.interface", "icon-theme"])
             .output()
@@ -132,6 +135,20 @@ fn themes() -> Vec<&'static str> {
     let mut themes: Vec<&'static str> = current.as_deref().into_iter().collect();
     themes.extend(FALLBACK_THEMES.iter().filter(|theme| current.as_deref() != Some(**theme)));
     themes
+}
+
+/// Plasma keeps it as `Theme=` under `[Icons]` in kdeglobals, and unset means Breeze.
+fn kde_icon_theme() -> Option<String> {
+    let text = std::fs::read_to_string(dirs::config_dir()?.join("kdeglobals")).unwrap_or_default();
+    let mut in_icons = false;
+    let chosen = text.lines().find_map(|line| {
+        if line.starts_with('[') {
+            in_icons = line.trim() == "[Icons]";
+            return None;
+        }
+        line.strip_prefix("Theme=").filter(|_| in_icons).map(|name| name.trim().to_owned())
+    });
+    Some(chosen.unwrap_or_else(|| "breeze".to_owned()))
 }
 
 fn render(path: &Path, size_px: u32) -> Option<IconImage> {

@@ -2256,8 +2256,11 @@ dependencies = [
 name = "kile-wheel-platform"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
+ "async-io",
  "dirs",
  "evdev",
+ "futures-lite",
  "image",
  "kile-wheel-core",
  "ksni",
@@ -2273,9 +2276,11 @@ dependencies = [
  "resvg",
  "rfd",
  "serde",
+ "smithay-client-toolkit 0.20.0",
  "thiserror 2.0.21",
  "tracing",
  "tray-icon",
+ "wayland-client",
  "windows",
  "zbus",
 ]

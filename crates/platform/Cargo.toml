@@ -36,8 +36,13 @@ objc2-quartz-core.workspace = true
 tray-icon.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+async-channel.workspace = true
+async-io.workspace = true
 evdev.workspace = true
+futures-lite.workspace = true
 ksni.workspace = true
 resvg.workspace = true
 serde.workspace = true
+smithay-client-toolkit.workspace = true
+wayland-client.workspace = true
 zbus.workspace = true

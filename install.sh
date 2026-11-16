@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs or updates kile-wheel-9000 on Linux (GNOME) and macOS. Safe to re-run.
+# Installs or updates kile-wheel-9000 on Linux (GNOME or KDE Plasma) and macOS. Safe to re-run.
 #
 # Installs missing prerequisites, builds release, replaces the installed binaries, and
 # sets up starting at login. Never touches an existing user config.
@@ -71,9 +71,17 @@ assert_prereqs() {
     have cc || fail 'no c compiler and --skip-prereqs was given; drop --skip-prereqs to install one'
 }
 
-assert_gnome() {
+# the session the installer runs in is the one the wheel will run in
+on_kde() {
+    case ":${XDG_CURRENT_DESKTOP:-}:" in *:KDE:*) return 0 ;; esac
+    return 1
+}
+
+assert_desktop() {
     [ "$OS" = linux ] || return 0
-    have gnome-shell || fail "GNOME Shell not found; on Linux the wheel needs GNOME, which Ubuntu ships by default"
+    # KDE needs nothing installed: the wheel loads its KWin script itself at every start
+    on_kde && return 0
+    have gnome-shell || fail "GNOME Shell not found; on Linux the wheel needs GNOME or KDE Plasma"
     have gnome-extensions || fail "gnome-extensions not found; install the gnome-shell package, then re-run"
 }
 
@@ -153,6 +161,24 @@ install_input_access() {
     fi
 }
 
+# keyd set to grab every keyboard grabs the wheel's virtual one too, and every key then
+# loops between them; 1234:5678 is the id evdev gives the wheel's device
+exclude_from_keyd() {
+    local config changed=0
+    for config in /etc/keyd/*.conf; do
+        [ -f "$config" ] || continue
+        grep -qx '\*' "$config" || continue
+        grep -qx -- '-1234:5678' "$config" && continue
+        step "telling keyd to leave the wheel's virtual device alone in $config (asks for your password)"
+        sudo sed -i 's/^\*$/*\n-1234:5678/' "$config"
+        changed=1
+    done
+    if [ "$changed" -eq 1 ]; then
+        # the command is keyd.rvaiya on Ubuntu, so the service is restarted instead
+        sudo systemctl restart keyd
+    fi
+}
+
 install_desktop_entries() {
     mkdir -p "$(dirname "$AUTOSTART_FILE")" "$(dirname "$SETTINGS_ENTRY")"
     cat >"$AUTOSTART_FILE" <<EOF
@@ -177,7 +203,8 @@ EOF
 install_linux() {
     NEEDS_RELOGIN=0
     install_input_access
-    install_extension
+    exclude_from_keyd
+    on_kde || install_extension
     install_desktop_entries
 }
 
@@ -250,7 +277,11 @@ write_summary() {
         linux)
             detail "startup:  $AUTOSTART_FILE"
             echo
-            echo 'Log out and back in once, so GNOME loads the extension and the input group applies.'
+            if on_kde; then
+                [ "$NEEDS_RELOGIN" -eq 0 ] || echo 'Log out and back in once, so the input group applies.'
+            else
+                echo 'Log out and back in once, so GNOME loads the extension and the input group applies.'
+            fi
             ;;
         macos)
             detail "startup:  $LAUNCH_AGENT"
@@ -275,7 +306,7 @@ if [ "$PREREQS_ONLY" -eq 1 ]; then
     exit 0
 fi
 
-assert_gnome
+assert_desktop
 VERSION="$(wheel_version)"
 
 # stop first, so the copy never replaces a binary that is running
@@ -290,7 +321,7 @@ case "$OS" in
 esac
 
 # macOS starts through the login agent just loaded; on Linux a fresh install cannot start
-# until the extension and the input group are live after a login
+# until the input group, and on GNOME the extension, are live after a login
 if [ "$NO_START" -eq 0 ] && [ "$OS" = linux ] && [ "$NEEDS_RELOGIN" -eq 0 ]; then
     nohup "$INSTALL_DIR/$APP_NAME" >/dev/null 2>&1 &
 fi
